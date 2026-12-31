@@ -137,7 +137,7 @@ const PALETTE_CSS = `
   .actions {
     display: flex;
     gap: 6px;
-    shrink: 0;
+    flex-shrink: 0;
   }
   .btn-mini {
     border: 1px solid rgba(255,255,255,0.1);
@@ -150,6 +150,11 @@ const PALETTE_CSS = `
   }
   .btn-mini:hover {
     border-color: rgba(139, 92, 246, 0.5);
+  }
+  .btn-confirm {
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    background: rgba(245, 158, 11, 0.18);
+    color: #fde68a;
   }
   .empty {
     padding: 28px 16px;
@@ -173,6 +178,17 @@ const PALETTE_CSS = `
     color: #6ee7b7;
     font-size: 12px;
     text-align: center;
+  }
+  .warn-banner {
+    padding: 10px 14px;
+    background: rgba(245, 158, 11, 0.14);
+    border-bottom: 1px solid rgba(245, 158, 11, 0.25);
+    color: #fde68a;
+    font-size: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
   }
 `;
 
@@ -198,6 +214,7 @@ export function openFloatingCommandPalette(params: {
   activeProfileName: string;
   initialItems: CommandPaletteItem[];
   hasFocusedInput: boolean;
+  requireSensitiveConfirmation?: boolean;
   callbacks: FloatingPaletteCallbacks;
 }): void {
   closeFloatingCommandPalette();
@@ -269,6 +286,7 @@ export function openFloatingCommandPalette(params: {
   input.placeholder = 'Search fields, /shortcuts, tags, or snippets...';
   top.append(badge, input);
 
+  const confirmSlot = document.createElement('div');
   const listEl = document.createElement('div');
   listEl.className = 'list';
 
@@ -281,7 +299,7 @@ export function openFloatingCommandPalette(params: {
   const countEl = document.createElement('span');
   footer.append(hints, countEl);
 
-  modal.append(top, listEl, footer);
+  modal.append(top, confirmSlot, listEl, footer);
   backdrop.appendChild(modal);
   shadow.appendChild(backdrop);
   document.documentElement.appendChild(host);
@@ -290,6 +308,7 @@ export function openFloatingCommandPalette(params: {
   let selectedIndex = 0;
   let currentQuery = '';
   let debounceTimer: number | null = null;
+  let pendingSensitiveItem: CommandPaletteItem | null = null;
 
   const copyTextLocally = async (text: string) => {
     try {
@@ -317,13 +336,59 @@ export function openFloatingCommandPalette(params: {
     window.setTimeout(closeFloatingCommandPalette, 450);
   };
 
-  const triggerInsert = async (item: CommandPaletteItem) => {
+  const renderConfirmSlot = () => {
+    confirmSlot.replaceChildren();
+    if (!pendingSensitiveItem) return;
+
+    const item = pendingSensitiveItem;
+    const banner = document.createElement('div');
+    banner.className = 'warn-banner';
+
+    const msg = document.createElement('span');
+    msg.textContent = `Confirm inserting sensitive field "${item.title}" into this page?`;
+
+    const btnGroup = document.createElement('div');
+    btnGroup.className = 'actions';
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'btn-mini';
+    cancelBtn.textContent = 'Cancel';
+    cancelBtn.addEventListener('click', () => {
+      pendingSensitiveItem = null;
+      renderConfirmSlot();
+    });
+
+    const okBtn = document.createElement('button');
+    okBtn.type = 'button';
+    okBtn.className = 'btn-mini btn-confirm';
+    okBtn.textContent = 'Confirm Insert';
+    okBtn.addEventListener('click', () => {
+      pendingSensitiveItem = null;
+      void executeInsert(item);
+    });
+
+    btnGroup.append(cancelBtn, okBtn);
+    banner.append(msg, btnGroup);
+    confirmSlot.appendChild(banner);
+  };
+
+  const executeInsert = async (item: CommandPaletteItem) => {
     const ok = await params.callbacks.onInsertItem(item);
     if (ok) {
       closeFloatingCommandPalette();
     } else {
       await triggerCopy(item);
     }
+  };
+
+  const triggerInsert = async (item: CommandPaletteItem) => {
+    if (item.isSensitive && params.requireSensitiveConfirmation) {
+      pendingSensitiveItem = item;
+      renderConfirmSlot();
+      return;
+    }
+    await executeInsert(item);
   };
 
   const renderList = () => {
@@ -377,7 +442,7 @@ export function openFloatingCommandPalette(params: {
       const actions = document.createElement('div');
       actions.className = 'actions';
 
-      if (params.hasFocusedInput && !item.isSensitive) {
+      if (params.hasFocusedInput) {
         const insBtn = document.createElement('button');
         insBtn.type = 'button';
         insBtn.className = 'btn-mini';
@@ -460,7 +525,7 @@ export function openFloatingCommandPalette(params: {
     if (e.key === 'Enter' && items[selectedIndex]) {
       e.preventDefault();
       const selected = items[selectedIndex];
-      if (e.shiftKey && params.hasFocusedInput && !selected.isSensitive) {
+      if (e.shiftKey && params.hasFocusedInput) {
         void triggerInsert(selected);
       } else {
         void triggerCopy(selected);

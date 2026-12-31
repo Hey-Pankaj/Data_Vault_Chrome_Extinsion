@@ -117,4 +117,24 @@ describe('DOM scanner and safe autofill writer', () => {
     expect(otpRes.ok).toBe(false);
     expect(otpBox.value).toBe('');
   });
+
+  it('inserts snippets at caret in textareas and supports contenteditable rich editors', () => {
+    document.body.innerHTML = `
+      <textarea id="coverLetter">Intro:  -- end</textarea>
+      <div id="richEditor" contenteditable="true" aria-label="Message Body">Hello </div>
+    `;
+
+    const ta = document.getElementById('coverLetter') as HTMLTextAreaElement;
+    ta.setSelectionRange(7, 7);
+    const taRes = insertValueIntoElement(ta, 'React & TS', { insertAtCaret: true });
+    expect(taRes.ok).toBe(true);
+    expect(ta.value).toBe('Intro: React & TS -- end');
+
+    const rich = document.getElementById('richEditor') as HTMLElement;
+    // jsdom does not always synthesize isContentEditable from attribute alone unless defined
+    Object.defineProperty(rich, 'isContentEditable', { value: true, configurable: true });
+    const richRes = insertValueIntoElement(rich, 'World!', { insertAtCaret: true });
+    expect(richRes.ok).toBe(true);
+    expect(rich.textContent).toContain('World!');
+  });
 });

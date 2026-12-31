@@ -18,6 +18,7 @@ export interface ActiveInsertResult {
 
 export type RuntimeMessage =
   | { type: 'PING' }
+  | { type: 'PREPARE_ACTIVE_TAB' }
   | { type: 'GET_LOCK_STATE' }
   | { type: 'TOUCH_ACTIVITY' }
   | { type: 'LOCK_VAULT' }
@@ -65,12 +66,15 @@ export type ContentMessage =
   | {
       type: 'INSERT_INTO_ACTIVE_ELEMENT';
       value: string;
+      insertAtCaret?: boolean;
     }
   | {
       type: 'OPEN_COMMAND_PALETTE';
       isLocked: boolean;
       activeProfileName: string;
       items: CommandPaletteItem[];
+      requireSensitiveConfirmation?: boolean;
+      focusedFrameId?: number | null;
     }
   | {
       type: 'SHOW_SUGGESTION_OVERLAY';

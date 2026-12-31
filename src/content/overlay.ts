@@ -202,7 +202,7 @@ export function showAutofillOverlay(
   titleWrap.className = 'title-wrap';
   const title = document.createElement('div');
   title.className = 'title';
-  title.textContent = 'Personal Data Vault · Smart Autofill';
+  title.textContent = 'VaultX · Smart Autofill';
   const subtitle = document.createElement('div');
   subtitle.className = 'subtitle';
   subtitle.textContent = `${scanResult.domain} · Never auto-submits forms`;
@@ -225,7 +225,7 @@ export function showAutofillOverlay(
     const lockMsg = document.createElement('div');
     lockMsg.className = 'warn';
     lockMsg.textContent =
-      'Your Personal Data Vault is currently locked. Click the extension icon (Alt+Shift+V) and enter your PIN to view autofill suggestions.';
+      'VaultX is currently locked. Click the extension icon (Alt+Shift+V) and enter your PIN to view autofill suggestions.';
     body.appendChild(lockMsg);
 
     const footer = document.createElement('div');

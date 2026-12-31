@@ -1,6 +1,5 @@
 import type { VaultSnippet } from '../types';
-import { insertValueIntoElement } from './domFiller';
-import type { TrackedFormElement } from './domScanner';
+import { insertValueIntoElement, isContentEditableElement, type EditableTargetElement } from './domFiller';
 
 export const SLASH_POPOVER_HOST_ID = 'vaultx-slash-popover-host';
 
@@ -82,7 +81,7 @@ export function hideSlashPopover(): void {
 }
 
 export function extractTrailingSlashToken(
-  el: TrackedFormElement | HTMLElement,
+  el: EditableTargetElement,
 ): { prefix: string; startOffset: number; endOffset: number } | null {
   if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
     const pos = el.selectionStart ?? el.value.length;
@@ -96,31 +95,68 @@ export function extractTrailingSlashToken(
       endOffset: pos,
     };
   }
+
+  if (isContentEditableElement(el)) {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || !el.contains(sel.anchorNode)) return null;
+    const range = sel.getRangeAt(0);
+    if (range.startContainer.nodeType !== Node.TEXT_NODE) return null;
+    const textBefore = (range.startContainer.textContent ?? '').slice(0, range.startOffset);
+    const match = textBefore.match(/(?:^|\s)(\/[a-z0-9_-]{1,24})$/i);
+    if (!match) return null;
+    const prefix = match[1];
+    return {
+      prefix,
+      startOffset: range.startOffset - prefix.length,
+      endOffset: range.startOffset,
+    };
+  }
+
   return null;
 }
 
 export function applySlashSnippetReplacement(
-  el: HTMLInputElement | HTMLTextAreaElement,
+  el: EditableTargetElement,
   startOffset: number,
   endOffset: number,
   snippetContent: string,
 ): boolean {
-  const nextValue =
-    el.value.slice(0, startOffset) + snippetContent + el.value.slice(endOffset);
-  const res = insertValueIntoElement(el, nextValue);
-  if (res.ok) {
-    const caretPos = startOffset + snippetContent.length;
-    try {
-      el.setSelectionRange(caretPos, caretPos);
-    } catch {
-      // Ignore input types without selectionRange (e.g. email)
+  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+    const nextValue =
+      el.value.slice(0, startOffset) + snippetContent + el.value.slice(endOffset);
+    const res = insertValueIntoElement(el, nextValue, { insertAtCaret: false });
+    if (res.ok) {
+      const caretPos = startOffset + snippetContent.length;
+      try {
+        el.setSelectionRange(caretPos, caretPos);
+      } catch {
+        // Ignore input types without selectionRange
+      }
+    }
+    return res.ok;
+  }
+
+  if (isContentEditableElement(el)) {
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
+      const activeRange = sel.getRangeAt(0);
+      if (activeRange.startContainer.nodeType === Node.TEXT_NODE) {
+        const replaceRange = document.createRange();
+        replaceRange.setStart(activeRange.startContainer, startOffset);
+        replaceRange.setEnd(activeRange.startContainer, endOffset);
+        sel.removeAllRanges();
+        sel.addRange(replaceRange);
+        const res = insertValueIntoElement(el, snippetContent, { insertAtCaret: true });
+        return res.ok;
+      }
     }
   }
-  return res.ok;
+
+  return false;
 }
 
 export function showSlashPopover(params: {
-  target: HTMLInputElement | HTMLTextAreaElement;
+  target: HTMLInputElement | HTMLTextAreaElement | HTMLElement;
   startOffset: number;
   endOffset: number;
   snippets: VaultSnippet[];

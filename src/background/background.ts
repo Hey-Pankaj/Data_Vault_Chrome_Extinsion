@@ -89,6 +89,17 @@ async function syncAutoDetectContentScript(): Promise<void> {
   }
 }
 
+async function resolveActiveBrowserTab(): Promise<chrome.tabs.Tab | undefined> {
+  const currentTabs = await chrome.tabs.query({ active: true, currentWindow: true });
+  const current = currentTabs[0];
+  if (current && !current.url?.startsWith('devtools://')) {
+    return current;
+  }
+
+  const lastFocusedTabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  return lastFocusedTabs.find((t) => !t.url?.startsWith('devtools://')) ?? current;
+}
+
 async function openOrFocusDashboard(screen?: ScreenId, openPalette = false): Promise<void> {
   if (screen) {
     await storageLocalSet({ [STORAGE_KEYS.ACTIVE_SCREEN_TARGET]: screen });
@@ -110,33 +121,83 @@ async function openOrFocusDashboard(screen?: ScreenId, openPalette = false): Pro
   await chrome.tabs.create({ url: fullUrl });
 }
 
-async function ensureContentScriptInjected(tab: chrome.tabs.Tab): Promise<string | null> {
+async function ensureContentScriptInjected(
+  tab: chrome.tabs.Tab,
+  includeAllFrames = false,
+): Promise<string | null> {
   if (tab.id === undefined) return 'No active browser tab found.';
   if (isRestrictedBrowserUrl(tab.url)) {
-    return 'Chrome internal pages (chrome://, extensions, Chrome Web Store) cannot be scanned for security reasons.';
+    return 'Chrome internal pages (chrome://, extensions, Chrome Web Store) cannot be accessed for security reasons.';
   }
 
   try {
-    const pingRes = (await chrome.tabs.sendMessage(tab.id, {
-      type: 'CONTENT_PING',
-    } satisfies ContentMessage)) as MessageResponse | undefined;
-    if (pingRes?.ok) return null;
+    const pingRes = (await chrome.tabs.sendMessage(
+      tab.id,
+      { type: 'CONTENT_PING' } satisfies ContentMessage,
+      { frameId: 0 },
+    )) as MessageResponse | undefined;
+    if (pingRes?.ok && !includeAllFrames) return null;
   } catch {
-    // Not injected yet
+    // Not injected yet in top frame
   }
 
   try {
     await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
+      target: { tabId: tab.id, allFrames: includeAllFrames },
       files: ['content.js'],
     });
     return null;
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (/permission|cannot access|host/i.test(msg)) {
-      return 'Missing site permission for this tab. Click the extension icon or grant site permission in Settings.';
+    if (includeAllFrames) {
+      // Some cross-origin ad/captcha iframes reject allFrames; retry top frame cleanly
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          files: ['content.js'],
+        });
+        return null;
+      } catch (innerErr) {
+        return formatInjectionError(tab.url, innerErr);
+      }
     }
-    return `Unable to access this page: ${msg}`;
+    return formatInjectionError(tab.url, err);
+  }
+}
+
+function formatInjectionError(url: string | undefined, err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (url?.toLowerCase().startsWith('file://') && /permission|cannot access|host|file/i.test(msg)) {
+    return 'Local file:// pages require enabling "Allow access to file URLs" in chrome://extensions → VaultX → Details (or serve via http://localhost).';
+  }
+  if (/permission|cannot access|host/i.test(msg)) {
+    return 'Missing site permission for this tab. Open Quick Popup (Alt+Shift+V) on the page or grant Site Access in Settings.';
+  }
+  return `Unable to access this page: ${msg}`;
+}
+
+async function findFocusedFrameId(tabId: number): Promise<number | null> {
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      func: () => {
+        let el: Element | null = document.activeElement;
+        while (el && el instanceof HTMLElement && el.shadowRoot?.activeElement) {
+          el = el.shadowRoot.activeElement;
+        }
+        if (!el) return false;
+        if (el instanceof HTMLIFrameElement) return false;
+        if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) {
+          return !el.disabled;
+        }
+        return el instanceof HTMLElement && el.isContentEditable;
+      },
+    });
+    const nonZeroMatch = results.find((r) => r.frameId > 0 && r.result === true);
+    if (nonZeroMatch) return nonZeroMatch.frameId;
+    const topMatch = results.find((r) => r.frameId === 0 && r.result === true);
+    return topMatch ? 0 : null;
+  } catch {
+    return null;
   }
 }
 
@@ -226,13 +287,13 @@ async function updateActionBadge(tabId: number, matchCount: number): Promise<voi
 }
 
 async function scanActiveTab(openOverlay: boolean): Promise<PageScanResult> {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const tab = await resolveActiveBrowserTab();
   if (!tab || tab.id === undefined) {
     throw new Error('No active browser tab found.');
   }
 
   const domain = extractDomain(tab.url ?? '');
-  const injectionError = await ensureContentScriptInjected(tab);
+  const injectionError = await ensureContentScriptInjected(tab, false);
   if (injectionError) {
     const errorResult: PageScanResult = {
       tabId: tab.id,
@@ -251,9 +312,11 @@ async function scanActiveTab(openOverlay: boolean): Promise<PageScanResult> {
     return errorResult;
   }
 
-  const domRes = (await chrome.tabs.sendMessage(tab.id, {
-    type: 'SCAN_PAGE_DOM',
-  } satisfies ContentMessage)) as MessageResponse<{
+  const domRes = (await chrome.tabs.sendMessage(
+    tab.id,
+    { type: 'SCAN_PAGE_DOM' } satisfies ContentMessage,
+    { frameId: 0 },
+  )) as MessageResponse<{
     url: string;
     pageTitle: string;
     formType: FormCategoryHint;
@@ -276,31 +339,39 @@ async function scanActiveTab(openOverlay: boolean): Promise<PageScanResult> {
   await updateActionBadge(tab.id, isLocked ? 0 : readyCount);
 
   if (openOverlay) {
-    await chrome.tabs.sendMessage(tab.id, {
-      type: 'SHOW_SUGGESTION_OVERLAY',
-      scanResult,
-      isLocked,
-      requireSensitiveConfirmation,
-    } satisfies ContentMessage);
+    await chrome.tabs.sendMessage(
+      tab.id,
+      {
+        type: 'SHOW_SUGGESTION_OVERLAY',
+        scanResult,
+        isLocked,
+        requireSensitiveConfirmation,
+      } satisfies ContentMessage,
+      { frameId: 0 },
+    );
   }
 
   return scanResult;
 }
 
 async function openCommandPaletteOnActiveTab(): Promise<void> {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const tab = await resolveActiveBrowserTab();
   if (!tab || tab.id === undefined) {
     await openOrFocusDashboard('dashboard', true);
     return;
   }
 
-  const injectionError = await ensureContentScriptInjected(tab);
+  const injectionError = await ensureContentScriptInjected(tab, false);
   if (injectionError) {
     await openOrFocusDashboard('dashboard', true);
     return;
   }
 
-  const lockState = await getVaultLockState();
+  const [lockState, settings, focusedFrameId] = await Promise.all([
+    getVaultLockState(),
+    loadSettings(),
+    findFocusedFrameId(tab.id),
+  ]);
   let activeProfileName = 'VaultX';
   let items: CommandPaletteItem[] = [];
 
@@ -311,12 +382,18 @@ async function openCommandPaletteOnActiveTab(): Promise<void> {
     items = searchCommandPalette(active, '', 16);
   }
 
-  await chrome.tabs.sendMessage(tab.id, {
-    type: 'OPEN_COMMAND_PALETTE',
-    isLocked: lockState.isLocked,
-    activeProfileName,
-    items,
-  } satisfies ContentMessage);
+  await chrome.tabs.sendMessage(
+    tab.id,
+    {
+      type: 'OPEN_COMMAND_PALETTE',
+      isLocked: lockState.isLocked,
+      activeProfileName,
+      items,
+      requireSensitiveConfirmation: settings.requireSensitiveConfirmation,
+      focusedFrameId,
+    } satisfies ContentMessage,
+    { frameId: 0 },
+  );
 }
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -387,6 +464,15 @@ chrome.runtime.onMessage.addListener(
       try {
         switch (message.type) {
           case 'PING': {
+            sendResponse({ ok: true });
+            return;
+          }
+
+          case 'PREPARE_ACTIVE_TAB': {
+            const tab = await resolveActiveBrowserTab();
+            if (tab && tab.id !== undefined && !isRestrictedBrowserUrl(tab.url)) {
+              await ensureContentScriptInjected(tab, true);
+            }
             sendResponse({ ok: true });
             return;
           }
@@ -493,7 +579,7 @@ chrome.runtime.onMessage.addListener(
           case 'GET_LATEST_SCAN': {
             let tabId = message.tabId;
             if (tabId === undefined) {
-              const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+              const active = await resolveActiveBrowserTab();
               tabId = active?.id;
             }
             const latest = await getTabScanResult(tabId);
@@ -552,22 +638,48 @@ chrome.runtime.onMessage.addListener(
               return;
             }
 
-            const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-            if (!tab || tab.id === undefined) {
-              sendResponse({ ok: false, error: 'No active browser tab found.' });
+            let targetTab = await resolveActiveBrowserTab();
+            const extensionBase = chrome.runtime.getURL('');
+
+            // If triggered from inside the VaultX Dashboard tab, look for an active webpage tab if site access is granted
+            if (targetTab?.url?.startsWith(extensionBase)) {
+              const hasHostPerm = await hasAutoDetectHostPermission();
+              if (!hasHostPerm) {
+                sendResponse({
+                  ok: false,
+                  error:
+                    'To insert directly into a webpage, open the Quick Popup (Alt+Shift+V) or Command Palette (Ctrl+Shift+Space) while on that page — or enable Site Access in Settings.',
+                });
+                return;
+              }
+              const webTabs = await chrome.tabs.query({
+                windowId: targetTab.windowId,
+                url: ['http://*/*', 'https://*/*'],
+              });
+              targetTab = webTabs.sort((a, b) => (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0))[0];
+            }
+
+            if (!targetTab || targetTab.id === undefined) {
+              sendResponse({ ok: false, error: 'No webpage tab found to insert into.' });
               return;
             }
 
-            const injectionError = await ensureContentScriptInjected(tab);
+            const injectionError = await ensureContentScriptInjected(targetTab, true);
             if (injectionError) {
               sendResponse({ ok: false, error: injectionError });
               return;
             }
 
-            const insertRes = (await chrome.tabs.sendMessage(tab.id, {
-              type: 'INSERT_INTO_ACTIVE_ELEMENT',
-              value: message.value,
-            } satisfies ContentMessage)) as MessageResponse<ActiveInsertResult>;
+            const frameId = (await findFocusedFrameId(targetTab.id)) ?? 0;
+            const insertRes = (await chrome.tabs.sendMessage(
+              targetTab.id,
+              {
+                type: 'INSERT_INTO_ACTIVE_ELEMENT',
+                value: message.value,
+                insertAtCaret: message.itemKind === 'snippet',
+              } satisfies ContentMessage,
+              { frameId },
+            )) as MessageResponse<ActiveInsertResult>;
 
             if (!insertRes?.ok || !insertRes.data) {
               sendResponse({
@@ -577,7 +689,7 @@ chrome.runtime.onMessage.addListener(
               return;
             }
 
-            const domain = extractDomain(tab.url ?? '');
+            const domain = extractDomain(targetTab.url ?? '');
             if (message.itemKind === 'snippet') {
               await recordSnippetUsage(message.fieldId, 'autofilled', domain);
             } else {
@@ -605,10 +717,14 @@ chrome.runtime.onMessage.addListener(
               return;
             }
 
-            const fillRes = (await chrome.tabs.sendMessage(message.tabId, {
-              type: 'FILL_APPROVED_FIELDS',
-              items: message.items,
-            } satisfies ContentMessage)) as MessageResponse<AutofillExecutionResult>;
+            const fillRes = (await chrome.tabs.sendMessage(
+              message.tabId,
+              {
+                type: 'FILL_APPROVED_FIELDS',
+                items: message.items,
+              } satisfies ContentMessage,
+              { frameId: 0 },
+            )) as MessageResponse<AutofillExecutionResult>;
 
             if (!fillRes?.ok || !fillRes.data) {
               sendResponse({ ok: false, error: fillRes?.error ?? 'Failed to fill fields.' });

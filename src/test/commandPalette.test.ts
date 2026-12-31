@@ -78,4 +78,49 @@ describe('Universal Command Palette', () => {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(document.getElementById(PALETTE_HOST_ID)).toBeNull();
   });
+
+  it('requires confirmation before inserting a sensitive item when confirmation is enabled', async () => {
+    const profile = createBlankProfile(
+      { id: 'personal', name: 'Personal', description: '', icon: 'User' },
+      true,
+    );
+    profile.fields = profile.fields.map((f) =>
+      f.key === 'phone_number' ? { ...f, value: '+91 9876543210', isFavorite: true } : f,
+    );
+
+    const items = searchCommandPalette(profile, 'phone');
+    const insertCb = vi.fn().mockResolvedValue(true);
+
+    openFloatingCommandPalette({
+      isLocked: false,
+      activeProfileName: 'Personal',
+      initialItems: items,
+      hasFocusedInput: true,
+      requireSensitiveConfirmation: true,
+      callbacks: {
+        onSearch: async (q) => searchCommandPalette(profile, q),
+        onCopyItem: vi.fn().mockResolvedValue(undefined),
+        onInsertItem: insertCb,
+        onOpenDashboard: () => {},
+      },
+    });
+
+    const host = document.getElementById(PALETTE_HOST_ID)!;
+    const shadow = host.shadowRoot!;
+    const insertBtn = Array.from(shadow.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Insert',
+    )!;
+    insertBtn.click();
+
+    expect(insertCb).not.toHaveBeenCalled();
+    const confirmBtn = Array.from(shadow.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Confirm Insert',
+    )!;
+    expect(confirmBtn).toBeDefined();
+    confirmBtn.click();
+
+    await vi.waitFor(() => {
+      expect(insertCb).toHaveBeenCalledWith(items[0]);
+    });
+  });
 });

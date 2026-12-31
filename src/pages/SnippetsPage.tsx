@@ -62,7 +62,7 @@ export function SnippetsPage({
   );
 
   const handleInsertSnippet = async (snip: VaultSnippet) => {
-    const res = await insertIntoActiveField(snip.id, snip.content, false, true);
+    const res = await insertIntoActiveField(snip.id, snip.content, false, true, 'snippet');
     if (res.ok) {
       onNotify(`Inserted "${snip.shortcut}" into ${res.data.targetLabel}`, 'success');
       await onRefreshVault();

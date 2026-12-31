@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRightToLine,
   Check,
@@ -83,6 +83,13 @@ export function PopupApp() {
     return searchCommandPalette(activeProfile, debouncedQuery, 20);
   }, [activeProfile, debouncedQuery]);
 
+  // Pre-warm active tab content script while activeTab is guaranteed fresh
+  useEffect(() => {
+    if (typeof chrome !== 'undefined' && typeof chrome.runtime?.sendMessage === 'function') {
+      void sendRuntimeMessage({ type: 'PREPARE_ACTIVE_TAB' });
+    }
+  }, []);
+
   const showTempStatus = (text: string, variant: 'success' | 'error' = 'success') => {
     setStatusMessage({ text, variant });
     window.setTimeout(() => {
@@ -128,15 +135,12 @@ export function PopupApp() {
     itemKind: 'field' | 'snippet',
     confirmedSensitive: boolean,
   ) => {
-    const res = await insertIntoActiveField(id, value, isSensitive, confirmedSensitive);
+    const res = await insertIntoActiveField(id, value, isSensitive, confirmedSensitive, itemKind);
     if (res.ok) {
       setInsertedId(id);
       window.setTimeout(() => {
         setInsertedId((prev) => (prev === id ? null : prev));
       }, 1800);
-      if (itemKind === 'snippet') {
-        await recordSnippetActivity(id, 'autofilled');
-      }
       showTempStatus(`Inserted "${label}" into ${res.data.targetLabel}`, 'success');
       await refresh();
     } else {

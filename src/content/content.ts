@@ -15,7 +15,9 @@ import type {
 import {
   fillApprovedFormFields,
   insertValueIntoElement,
+  isContentEditableElement,
   isFillableFormElement,
+  type EditableTargetElement,
 } from './domFiller';
 import { OVERLAY_HOST_ID, scanDocumentForms, type TrackedFormElement } from './domScanner';
 import { hideAutofillOverlay, showAutofillOverlay } from './overlay';
@@ -28,12 +30,12 @@ import {
 
 declare global {
   interface Window {
-    __pdvContentInitialized?: boolean;
+    __vaultxCleanup?: () => void;
   }
 }
 
 let trackedElements = new Map<string, TrackedFormElement>();
-let lastFocusedElement: TrackedFormElement | null = null;
+let lastFocusedElement: EditableTargetElement | null = null;
 let manualScanSeen = false;
 
 function getDeepActiveElement(root: Document | ShadowRoot = document): Element | null {
@@ -44,7 +46,7 @@ function getDeepActiveElement(root: Document | ShadowRoot = document): Element |
   return active;
 }
 
-function resolveTargetInputElement(): TrackedFormElement | null {
+function resolveTargetInputElement(): EditableTargetElement | null {
   const active = getDeepActiveElement();
   if (isFillableFormElement(active)) {
     lastFocusedElement = active;
@@ -68,38 +70,31 @@ function isInsideVaultXUi(node: Element | null): boolean {
 }
 
 function initContentScript() {
-  if (window.__pdvContentInitialized) return;
-  window.__pdvContentInitialized = true;
+  // Clean up any stale listeners if extension was reloaded in chrome://extensions
+  window.__vaultxCleanup?.();
 
-  document.addEventListener(
-    'focusin',
-    (event) => {
-      const target = event.target instanceof Element ? event.target : null;
-      if (target && !isInsideVaultXUi(target) && isFillableFormElement(target)) {
-        lastFocusedElement = target;
-      }
-    },
-    true,
-  );
+  const onFocusIn = (event: FocusEvent) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (target && !isInsideVaultXUi(target) && isFillableFormElement(target)) {
+      lastFocusedElement = target;
+    }
+  };
 
-  // Slash shortcut autocomplete on safe non-blocked inputs/textareas
-  document.addEventListener(
-    'input',
-    (event) => {
-      const target = event.target;
-      if (
-        !(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) ||
-        isInsideVaultXUi(target)
-      ) {
-        return;
-      }
+  const onInput = (event: Event) => {
+    const target = event.target;
+    if (!(target instanceof Element) || isInsideVaultXUi(target)) return;
 
-      const rawType = target instanceof HTMLInputElement ? (target.type || 'text').toLowerCase() : 'textarea';
-      if (target instanceof HTMLInputElement && !['text', 'search', 'email', 'url', ''].includes(rawType)) {
+    const isTextControl =
+      target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
+    const isRichEditable = isContentEditableElement(target);
+    if (!isTextControl && !isRichEditable) return;
+
+    if (target instanceof HTMLInputElement) {
+      const rawType = (target.type || 'text').toLowerCase();
+      if (!['text', 'search', 'email', 'url', ''].includes(rawType)) {
         hideSlashPopover();
         return;
       }
-
       const blocked = evaluateBlockedField({
         type: rawType,
         autocomplete: target.getAttribute('autocomplete') ?? '',
@@ -113,128 +108,139 @@ function initContentScript() {
         hideSlashPopover();
         return;
       }
+    }
 
-      const token = extractTrailingSlashToken(target);
-      if (!token) {
-        hideSlashPopover();
-        return;
-      }
+    const token = extractTrailingSlashToken(target as EditableTargetElement);
+    if (!token) {
+      hideSlashPopover();
+      return;
+    }
 
-      void chrome.runtime
-        .sendMessage({
-          type: 'MATCH_SLASH_SNIPPETS',
-          prefix: token.prefix,
-        } satisfies RuntimeMessage)
-        .then((res: MessageResponse<VaultSnippet[]> | undefined) => {
-          if (!res?.ok || !Array.isArray(res.data) || res.data.length === 0) {
-            hideSlashPopover();
-            return;
-          }
-          // Re-verify caret hasn't moved away from the slash token
-          const latestToken = extractTrailingSlashToken(target);
-          if (!latestToken || latestToken.prefix !== token.prefix) return;
-
-          showSlashPopover({
-            target,
-            startOffset: latestToken.startOffset,
-            endOffset: latestToken.endOffset,
-            snippets: res.data,
-            onPicked: (snip) => {
-              void chrome.runtime.sendMessage({
-                type: 'RECORD_PALETTE_ACTION',
-                itemId: snip.id,
-                itemKind: 'snippet',
-                action: 'autofilled',
-                domain: window.location.hostname,
-              } satisfies RuntimeMessage);
-            },
-          });
-        })
-        .catch(() => {
+    void chrome.runtime
+      .sendMessage({
+        type: 'MATCH_SLASH_SNIPPETS',
+        prefix: token.prefix,
+      } satisfies RuntimeMessage)
+      .then((res: MessageResponse<VaultSnippet[]> | undefined) => {
+        if (!res?.ok || !Array.isArray(res.data) || res.data.length === 0) {
           hideSlashPopover();
+          return;
+        }
+        const latestToken = extractTrailingSlashToken(target as EditableTargetElement);
+        if (!latestToken || latestToken.prefix !== token.prefix) return;
+
+        showSlashPopover({
+          target: target as HTMLElement,
+          startOffset: latestToken.startOffset,
+          endOffset: latestToken.endOffset,
+          snippets: res.data,
+          onPicked: (snip) => {
+            void chrome.runtime.sendMessage({
+              type: 'RECORD_PALETTE_ACTION',
+              itemId: snip.id,
+              itemKind: 'snippet',
+              action: 'autofilled',
+              domain: window.location.hostname,
+            } satisfies RuntimeMessage);
+          },
         });
-    },
-    true,
-  );
+      })
+      .catch(() => {
+        hideSlashPopover();
+      });
+  };
+
+  document.addEventListener('focusin', onFocusIn, true);
+  document.addEventListener('input', onInput, true);
 
   const initialActive = getDeepActiveElement();
   if (isFillableFormElement(initialActive)) {
     lastFocusedElement = initialActive;
   }
 
-  chrome.runtime.onMessage.addListener(
-    (
-      message: ContentMessage,
-      _sender,
-      sendResponse: (response: MessageResponse) => void,
-    ) => {
-      if (message.type === 'CONTENT_PING') {
+  const onMessage = (
+    message: ContentMessage,
+    _sender: chrome.runtime.MessageSender,
+    sendResponse: (response: MessageResponse) => void,
+  ) => {
+    if (message.type === 'CONTENT_PING') {
+      const initial = getDeepActiveElement();
+      if (isFillableFormElement(initial)) {
+        lastFocusedElement = initial;
+      }
+      sendResponse({ ok: true });
+      return false;
+    }
+
+    if (message.type === 'SCAN_PAGE_DOM') {
+      manualScanSeen = true;
+      const result = scanDocumentForms();
+      trackedElements = result.elementMap;
+      sendResponse({
+        ok: true,
+        data: {
+          url: result.url,
+          pageTitle: result.pageTitle,
+          formType: result.formType,
+          fields: result.fields,
+        },
+      });
+      return false;
+    }
+
+    if (message.type === 'INSERT_INTO_ACTIVE_ELEMENT') {
+      manualScanSeen = true;
+      const target = resolveTargetInputElement();
+      const insertRes = insertValueIntoElement(target, message.value, {
+        insertAtCaret: Boolean(message.insertAtCaret),
+      });
+      if (insertRes.ok) {
+        sendResponse({ ok: true, data: insertRes.data });
+      } else {
+        sendResponse({ ok: false, error: insertRes.error });
+      }
+      return false;
+    }
+
+    if (message.type === 'OPEN_COMMAND_PALETTE') {
+      manualScanSeen = true;
+      if (document.getElementById(PALETTE_HOST_ID)) {
+        closeFloatingCommandPalette();
         sendResponse({ ok: true });
         return false;
       }
 
-      if (message.type === 'SCAN_PAGE_DOM') {
-        manualScanSeen = true;
-        const result = scanDocumentForms();
-        trackedElements = result.elementMap;
-        sendResponse({
-          ok: true,
-          data: {
-            url: result.url,
-            pageTitle: result.pageTitle,
-            formType: result.formType,
-            fields: result.fields,
+      const focusedTarget = resolveTargetInputElement();
+      const hasSubframeFocus =
+        typeof message.focusedFrameId === 'number' && message.focusedFrameId > 0;
+      openFloatingCommandPalette({
+        isLocked: message.isLocked,
+        activeProfileName: message.activeProfileName,
+        initialItems: message.items,
+        hasFocusedInput: Boolean(focusedTarget) || hasSubframeFocus,
+        requireSensitiveConfirmation: message.requireSensitiveConfirmation,
+        callbacks: {
+          onSearch: async (query) => {
+            const res = (await chrome.runtime.sendMessage({
+              type: 'SEARCH_COMMAND_PALETTE',
+              query,
+            } satisfies RuntimeMessage)) as MessageResponse<CommandPaletteItem[]> | undefined;
+            return res?.ok && Array.isArray(res.data) ? res.data : [];
           },
-        });
-        return false;
-      }
-
-      if (message.type === 'INSERT_INTO_ACTIVE_ELEMENT') {
-        manualScanSeen = true;
-        const target = resolveTargetInputElement();
-        const insertRes = insertValueIntoElement(target, message.value);
-        if (insertRes.ok) {
-          sendResponse({ ok: true, data: insertRes.data });
-        } else {
-          sendResponse({ ok: false, error: insertRes.error });
-        }
-        return false;
-      }
-
-      if (message.type === 'OPEN_COMMAND_PALETTE') {
-        manualScanSeen = true;
-        if (document.getElementById(PALETTE_HOST_ID)) {
-          closeFloatingCommandPalette();
-          sendResponse({ ok: true });
-          return false;
-        }
-
-        const focusedTarget = resolveTargetInputElement();
-        openFloatingCommandPalette({
-          isLocked: message.isLocked,
-          activeProfileName: message.activeProfileName,
-          initialItems: message.items,
-          hasFocusedInput: Boolean(focusedTarget),
-          callbacks: {
-            onSearch: async (query) => {
-              const res = (await chrome.runtime.sendMessage({
-                type: 'SEARCH_COMMAND_PALETTE',
-                query,
-              } satisfies RuntimeMessage)) as MessageResponse<CommandPaletteItem[]> | undefined;
-              return res?.ok && Array.isArray(res.data) ? res.data : [];
-            },
-            onCopyItem: async (item) => {
-              await chrome.runtime.sendMessage({
-                type: 'RECORD_PALETTE_ACTION',
-                itemId: item.id,
-                itemKind: item.kind,
-                action: 'copied',
-                domain: window.location.hostname,
-              } satisfies RuntimeMessage);
-            },
-            onInsertItem: async (item) => {
-              if (!focusedTarget || item.isSensitive) return false;
-              const insertRes = insertValueIntoElement(focusedTarget, item.value);
+          onCopyItem: async (item) => {
+            await chrome.runtime.sendMessage({
+              type: 'RECORD_PALETTE_ACTION',
+              itemId: item.id,
+              itemKind: item.kind,
+              action: 'copied',
+              domain: window.location.hostname,
+            } satisfies RuntimeMessage);
+          },
+          onInsertItem: async (item) => {
+            if (focusedTarget) {
+              const insertRes = insertValueIntoElement(focusedTarget, item.value, {
+                insertAtCaret: item.kind === 'snippet',
+              });
               if (insertRes.ok) {
                 await chrome.runtime.sendMessage({
                   type: 'RECORD_PALETTE_ACTION',
@@ -246,86 +252,112 @@ function initContentScript() {
                 return true;
               }
               return false;
-            },
-            onOpenDashboard: () => {
-              void chrome.runtime.sendMessage({
-                type: 'OPEN_DASHBOARD',
-                screen: 'dashboard',
-              } satisfies RuntimeMessage);
-            },
+            }
+            if (hasSubframeFocus) {
+              const res = (await chrome.runtime.sendMessage({
+                type: 'INSERT_VALUE_INTO_ACTIVE_TAB',
+                fieldId: item.id,
+                itemKind: item.kind,
+                value: item.value,
+                isSensitive: item.isSensitive,
+                confirmSensitive: true,
+              } satisfies RuntimeMessage)) as MessageResponse | undefined;
+              return Boolean(res?.ok);
+            }
+            return false;
           },
-        });
-        sendResponse({ ok: true });
-        return false;
-      }
-
-      if (message.type === 'SHOW_SUGGESTION_OVERLAY') {
-        showAutofillOverlay(
-          message.scanResult,
-          message.isLocked,
-          message.requireSensitiveConfirmation,
-          {
-            onApplyFill: async (items: AutofillFillItem[], confirmSensitive: boolean) => {
-              const applyMsg: RuntimeMessage = {
-                type: 'APPLY_AUTOFILL',
-                tabId: message.scanResult.tabId,
-                items,
-                confirmSensitive,
-              };
-              await chrome.runtime.sendMessage(applyMsg);
-            },
-            onOpenPopupOrDashboard: () => {
-              void chrome.runtime.sendMessage({
-                type: 'OPEN_DASHBOARD',
-                screen: message.isLocked ? 'dashboard' : 'autofill',
-              } satisfies RuntimeMessage);
-            },
+          onOpenDashboard: () => {
+            void chrome.runtime.sendMessage({
+              type: 'OPEN_DASHBOARD',
+              screen: 'dashboard',
+            } satisfies RuntimeMessage);
           },
-        );
-        sendResponse({ ok: true });
-        return false;
-      }
-
-      if (message.type === 'FILL_APPROVED_FIELDS') {
-        const res = fillApprovedFormFields(message.items, trackedElements);
-        sendResponse({ ok: true, data: res });
-        return false;
-      }
-
-      if (message.type === 'HIDE_SUGGESTION_OVERLAY') {
-        hideAutofillOverlay();
-        sendResponse({ ok: true });
-        return false;
-      }
-
+        },
+      });
+      sendResponse({ ok: true });
       return false;
-    },
-  );
+    }
 
-  // Subtle passive form check only when auto-detect content script is enabled
-  const schedulePassiveScan = () => {
-    window.setTimeout(() => {
-      if (manualScanSeen) return;
-      const result = scanDocumentForms();
-      trackedElements = result.elementMap;
-      const fillable = result.fields.filter((f) => !f.isBlocked);
-      if (fillable.length >= 2) {
-        void chrome.runtime.sendMessage({
-          type: 'CONTENT_DETECTED_FIELDS',
-          url: result.url,
-          pageTitle: result.pageTitle,
-          formType: result.formType,
-          fields: result.fields,
-          showOverlay: false,
-        } satisfies RuntimeMessage);
-      }
-    }, 800);
+    if (message.type === 'SHOW_SUGGESTION_OVERLAY') {
+      showAutofillOverlay(
+        message.scanResult,
+        message.isLocked,
+        message.requireSensitiveConfirmation,
+        {
+          onApplyFill: async (items: AutofillFillItem[], confirmSensitive: boolean) => {
+            const applyMsg: RuntimeMessage = {
+              type: 'APPLY_AUTOFILL',
+              tabId: message.scanResult.tabId,
+              items,
+              confirmSensitive,
+            };
+            await chrome.runtime.sendMessage(applyMsg);
+          },
+          onOpenPopupOrDashboard: () => {
+            void chrome.runtime.sendMessage({
+              type: 'OPEN_DASHBOARD',
+              screen: message.isLocked ? 'dashboard' : 'autofill',
+            } satisfies RuntimeMessage);
+          },
+        },
+      );
+      sendResponse({ ok: true });
+      return false;
+    }
+
+    if (message.type === 'FILL_APPROVED_FIELDS') {
+      const res = fillApprovedFormFields(message.items, trackedElements);
+      sendResponse({ ok: true, data: res });
+      return false;
+    }
+
+    if (message.type === 'HIDE_SUGGESTION_OVERLAY') {
+      hideAutofillOverlay();
+      sendResponse({ ok: true });
+      return false;
+    }
+
+    return false;
   };
 
-  if (document.readyState === 'complete') {
-    schedulePassiveScan();
-  } else {
-    window.addEventListener('load', schedulePassiveScan, { once: true });
+  chrome.runtime.onMessage.addListener(onMessage);
+
+  window.__vaultxCleanup = () => {
+    document.removeEventListener('focusin', onFocusIn, true);
+    document.removeEventListener('input', onInput, true);
+    try {
+      chrome.runtime.onMessage.removeListener(onMessage);
+    } catch {
+      // Old extension runtime context already invalidated
+    }
+  };
+
+  // Subtle passive form check when auto-detect content script is enabled (top frame only)
+  if (window === window.top) {
+    const schedulePassiveScan = () => {
+      window.setTimeout(() => {
+        if (manualScanSeen) return;
+        const result = scanDocumentForms();
+        trackedElements = result.elementMap;
+        const fillable = result.fields.filter((f) => !f.isBlocked);
+        if (fillable.length >= 2) {
+          void chrome.runtime.sendMessage({
+            type: 'CONTENT_DETECTED_FIELDS',
+            url: result.url,
+            pageTitle: result.pageTitle,
+            formType: result.formType,
+            fields: result.fields,
+            showOverlay: false,
+          } satisfies RuntimeMessage);
+        }
+      }, 800);
+    };
+
+    if (document.readyState === 'complete') {
+      schedulePassiveScan();
+    } else {
+      window.addEventListener('load', schedulePassiveScan, { once: true });
+    }
   }
 }
 

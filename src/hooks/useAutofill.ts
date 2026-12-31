@@ -49,6 +49,7 @@ export function useAutofill() {
       value: string,
       isSensitive: boolean,
       confirmSensitive: boolean,
+      itemKind: 'field' | 'snippet' = 'field',
     ): Promise<{ ok: true; data: ActiveInsertResult } | { ok: false; error: string }> => {
       setInsertingId(fieldId);
       setError(null);
@@ -56,6 +57,7 @@ export function useAutofill() {
         const res = await sendRuntimeMessage<ActiveInsertResult>({
           type: 'INSERT_VALUE_INTO_ACTIVE_TAB',
           fieldId,
+          itemKind,
           value,
           isSensitive,
           confirmSensitive,

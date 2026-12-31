@@ -4,7 +4,22 @@ import type { ActiveInsertResult, AutofillExecutionResult, AutofillFillItem } fr
 import { normalizeText, toIsoDateInputValue } from '../utils';
 import { OVERLAY_HOST_ID, extractLabelText, type TrackedFormElement } from './domScanner';
 
-function adaptValueForElement(el: TrackedFormElement, rawValue: string): string {
+export type EditableTargetElement = TrackedFormElement | HTMLElement;
+
+export function isContentEditableElement(node: Element | null): boolean {
+  return Boolean(
+    node &&
+      node instanceof HTMLElement &&
+      !(
+        node instanceof HTMLInputElement ||
+        node instanceof HTMLTextAreaElement ||
+        node instanceof HTMLSelectElement
+      ) &&
+      node.isContentEditable,
+  );
+}
+
+function adaptValueForElement(el: EditableTargetElement, rawValue: string): string {
   if (el instanceof HTMLInputElement && (el.type || 'text').toLowerCase() === 'date') {
     return toIsoDateInputValue(rawValue);
   }
@@ -29,11 +44,118 @@ function adaptValueForElement(el: TrackedFormElement, rawValue: string): string 
   return rawValue;
 }
 
-function setNativeElementValue(el: TrackedFormElement, nextValue: string): void {
+function insertIntoContentEditable(
+  el: HTMLElement,
+  value: string,
+  insertAtCaret: boolean,
+): void {
+  el.focus();
+  const selection = window.getSelection();
+
+  if (!insertAtCaret) {
+    if (selection) {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
+  } else if (selection && (!selection.rangeCount || !el.contains(selection.anchorNode))) {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    range.collapse(false);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+
+  let insertedByExec = false;
+  if (typeof document.execCommand === 'function') {
+    try {
+      insertedByExec = document.execCommand('insertText', false, value);
+    } catch {
+      insertedByExec = false;
+    }
+  }
+
+  if (!insertedByExec) {
+    if (selection && selection.rangeCount > 0 && el.contains(selection.anchorNode)) {
+      const range = selection.getRangeAt(0);
+      range.deleteContents();
+      const textNode = document.createTextNode(value);
+      range.insertNode(textNode);
+      range.setStartAfter(textNode);
+      range.collapse(true);
+      selection.removeAllRanges();
+      selection.addRange(range);
+    } else if (insertAtCaret) {
+      el.textContent = `${el.textContent ?? ''}${value}`;
+    } else {
+      el.textContent = value;
+    }
+    el.dispatchEvent(
+      new InputEvent('input', {
+        bubbles: true,
+        inputType: 'insertText',
+        data: value,
+      }),
+    );
+  }
+
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+function setNativeElementValue(
+  el: EditableTargetElement,
+  nextValue: string,
+  insertAtCaret = false,
+): void {
+  if (
+    !(
+      el instanceof HTMLInputElement ||
+      el instanceof HTMLTextAreaElement ||
+      el instanceof HTMLSelectElement
+    )
+  ) {
+    if (el.isContentEditable) {
+      insertIntoContentEditable(el, nextValue, insertAtCaret);
+    }
+    return;
+  }
+
   const adapted = adaptValueForElement(el, nextValue);
 
   if (el instanceof HTMLSelectElement) {
     el.value = adapted;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return;
+  }
+
+  if (
+    insertAtCaret &&
+    (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) &&
+    el.value.length > 0 &&
+    typeof el.selectionStart === 'number' &&
+    typeof el.selectionEnd === 'number'
+  ) {
+    const start = el.selectionStart;
+    const end = el.selectionEnd;
+    const updated = `${el.value.slice(0, start)}${adapted}${el.value.slice(end)}`;
+    const proto =
+      el instanceof HTMLTextAreaElement
+        ? window.HTMLTextAreaElement.prototype
+        : window.HTMLInputElement.prototype;
+    const nativeSetter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    if (nativeSetter) {
+      nativeSetter.call(el, updated);
+    } else {
+      el.value = updated;
+    }
+    const caret = start + adapted.length;
+    try {
+      el.setSelectionRange(caret, caret);
+    } catch {
+      // Ignore types without selectionRange
+    }
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
     return;
@@ -48,15 +170,14 @@ function setNativeElementValue(el: TrackedFormElement, nextValue: string): void 
   if (nativeSetter) {
     nativeSetter.call(el, adapted);
   } else {
-    el.value = adapted;
+    (el as HTMLInputElement | HTMLTextAreaElement).value = adapted;
   }
 
   el.dispatchEvent(new Event('input', { bubbles: true }));
   el.dispatchEvent(new Event('change', { bubbles: true }));
-  el.dispatchEvent(new Event('blur', { bubbles: true }));
 }
 
-function highlightFilledElement(el: TrackedFormElement): void {
+function highlightFilledElement(el: EditableTargetElement): void {
   const prevOutline = el.style.outline;
   const prevTransition = el.style.transition;
   el.style.transition = 'outline 180ms ease';
@@ -67,24 +188,44 @@ function highlightFilledElement(el: TrackedFormElement): void {
   }, 1500);
 }
 
-function isProtectedOrUnwritableElement(el: TrackedFormElement): string | null {
+function isProtectedOrUnwritableElement(el: EditableTargetElement): string | null {
   if (!el.isConnected) {
     return 'Target input is no longer on the page.';
   }
   if (el.closest(`#${OVERLAY_HOST_ID}`)) {
-    return 'Cannot insert into Personal Data Vault overlay.';
+    return 'Cannot insert into VaultX overlay.';
   }
-  if (el.disabled || ((el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) && el.readOnly)) {
-    return 'Target input is disabled or read-only.';
+  if (
+    el instanceof HTMLInputElement ||
+    el instanceof HTMLTextAreaElement ||
+    el instanceof HTMLSelectElement
+  ) {
+    if (
+      el.disabled ||
+      ((el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) && el.readOnly)
+    ) {
+      return 'Target input is disabled or read-only.';
+    }
   }
 
   const rawType =
-    el instanceof HTMLInputElement ? (el.type || 'text').toLowerCase() : el.tagName.toLowerCase();
+    el instanceof HTMLInputElement
+      ? (el.type || 'text').toLowerCase()
+      : isContentEditableElement(el)
+        ? 'textarea'
+        : el.tagName.toLowerCase();
+
   if (el instanceof HTMLInputElement && IGNORED_INPUT_TYPES.has(rawType)) {
     return `Input type "${rawType}" does not accept text autofill.`;
   }
 
-  const label = extractLabelText(el);
+  const label =
+    el instanceof HTMLInputElement ||
+    el instanceof HTMLTextAreaElement ||
+    el instanceof HTMLSelectElement
+      ? extractLabelText(el)
+      : el.getAttribute('aria-label') ?? '';
+
   const guard = evaluateBlockedField({
     type: rawType,
     autocomplete: el.getAttribute('autocomplete') ?? '',
@@ -94,7 +235,7 @@ function isProtectedOrUnwritableElement(el: TrackedFormElement): string | null {
     placeholder:
       el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
         ? el.placeholder ?? ''
-        : '',
+        : el.getAttribute('data-placeholder') ?? '',
     ariaLabel: el.getAttribute('aria-label') ?? '',
   });
 
@@ -105,27 +246,31 @@ function isProtectedOrUnwritableElement(el: TrackedFormElement): string | null {
   return null;
 }
 
-export function isFillableFormElement(node: Element | null): node is TrackedFormElement {
+export function isFillableFormElement(node: Element | null): node is EditableTargetElement {
   if (!node) return false;
-  if (
-    !(
-      node instanceof HTMLInputElement ||
-      node instanceof HTMLTextAreaElement ||
-      node instanceof HTMLSelectElement
-    )
-  ) {
-    return false;
-  }
   if (node.closest(`#${OVERLAY_HOST_ID}`)) return false;
-  if (node instanceof HTMLInputElement && IGNORED_INPUT_TYPES.has((node.type || 'text').toLowerCase())) {
-    return false;
+
+  if (
+    node instanceof HTMLInputElement ||
+    node instanceof HTMLTextAreaElement ||
+    node instanceof HTMLSelectElement
+  ) {
+    if (
+      node instanceof HTMLInputElement &&
+      IGNORED_INPUT_TYPES.has((node.type || 'text').toLowerCase())
+    ) {
+      return false;
+    }
+    return !node.disabled;
   }
-  return true;
+
+  return isContentEditableElement(node);
 }
 
 export function insertValueIntoElement(
-  el: TrackedFormElement | null,
+  el: EditableTargetElement | null,
   value: string,
+  options: { insertAtCaret?: boolean } = {},
 ): { ok: true; data: ActiveInsertResult } | { ok: false; error: string } {
   if (!el) {
     return {
@@ -140,22 +285,34 @@ export function insertValueIntoElement(
   }
 
   try {
-    setNativeElementValue(el, value);
+    setNativeElementValue(el, value, Boolean(options.insertAtCaret));
     highlightFilledElement(el);
+    const labelText =
+      el instanceof HTMLInputElement ||
+      el instanceof HTMLTextAreaElement ||
+      el instanceof HTMLSelectElement
+        ? extractLabelText(el)
+        : '';
+
     const targetLabel =
-      extractLabelText(el) ||
+      labelText ||
       el.getAttribute('aria-label') ||
       (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el.placeholder : '') ||
       el.getAttribute('name') ||
       el.id ||
-      el.tagName.toLowerCase();
+      (isContentEditableElement(el) ? 'Rich Text Editor' : el.tagName.toLowerCase());
 
     return {
       ok: true,
       data: {
         targetLabel,
         tagName: el.tagName.toLowerCase(),
-        type: el instanceof HTMLInputElement ? (el.type || 'text').toLowerCase() : el.tagName.toLowerCase(),
+        type:
+          el instanceof HTMLInputElement
+            ? (el.type || 'text').toLowerCase()
+            : isContentEditableElement(el)
+              ? 'contenteditable'
+              : el.tagName.toLowerCase(),
       },
     };
   } catch (err) {
@@ -190,7 +347,7 @@ export function fillApprovedFormFields(
     }
 
     try {
-      setNativeElementValue(el, item.value);
+      setNativeElementValue(el, item.value, false);
       highlightFilledElement(el);
       filledElementKeys.push(item.elementKey);
     } catch (err) {
