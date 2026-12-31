@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Personal Data Vault — Local Form Test Playground</title>
+    <style>
+      body {
+        font-family: Inter, system-ui, -apple-system, sans-serif;
+        background: #0b0b12;
+        color: #f4f4f5;
+        margin: 0;
+        padding: 32px 16px;
+      }
+      .container {
+        max-width: 960px;
+        margin: 0 auto;
+        display: grid;
+        gap: 24px;
+      }
+      .card {
+        background: #12121e;
+        border: 1px solid #26263a;
+        border-radius: 16px;
+        padding: 20px;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 22px;
+      }
+      h2 {
+        margin: 0 0 14px;
+        font-size: 16px;
+        color: #c4b5fd;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        gap: 12px;
+      }
+      label {
+        display: block;
+        font-size: 12px;
+        color: #a1a1aa;
+        margin-bottom: 4px;
+      }
+      input, select, textarea {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 8px 10px;
+        border-radius: 10px;
+        border: 1px solid #2e2e46;
+        background: #090910;
+        color: #f4f4f5;
+        font-size: 13px;
+      }
+      button {
+        margin-top: 14px;
+        background: #7c3aed;
+        color: #fff;
+        border: none;
+        border-radius: 10px;
+        padding: 9px 14px;
+        font-size: 13px;
+        cursor: pointer;
+      }
+      .note {
+        font-size: 12px;
+        color: #a1a1aa;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="container">
+      <div class="card">
+        <h1>Smart Autofill Test Playground</h1>
+        <p class="note">
+          Serve this directory locally (e.g. <code>npx serve docs</code>) or open in Chrome, then press
+          <strong>Ctrl+Shift+Space</strong> for the Command Palette, <strong>Alt+Shift+F</strong> for Smart Autofill,
+          or type <code>/intro</code> / <code>/skills</code> in the Technical Skills box to test live slash snippets.
+          Password, OTP, and CVV inputs below must remain strictly blocked.
+        </p>
+      </div>
+
+      <form class="card" onsubmit="event.preventDefault(); alert('Job form submitted manually.');">
+        <h2>1. Job Application &amp; Registration Form (with blocked auth/payment controls)</h2>
+        <div class="grid">
+          <div>
+            <label for="job-full-name">Full Name</label>
+            <input id="job-full-name" name="fullName" type="text" placeholder="Your full name" />
+          </div>
+          <div>
+            <label for="job-email">Primary Email</label>
+            <input id="job-email" name="email" type="email" placeholder="you@example.com" />
+          </div>
+          <div>
+            <label for="job-phone">Phone Number</label>
+            <input id="job-phone" name="phone" type="tel" placeholder="+91 98765 43210" />
+          </div>
+          <div>
+            <label for="job-role">Current Role</label>
+            <input id="job-role" name="job_title" type="text" placeholder="e.g. Software Engineer" />
+          </div>
+          <div>
+            <label for="job-github">GitHub Profile</label>
+            <input id="job-github" name="github" type="url" placeholder="https://github.com/..." />
+          </div>
+          <div>
+            <label for="job-linkedin">LinkedIn Profile</label>
+            <input id="job-linkedin" name="linkedin" type="url" placeholder="https://linkedin.com/in/..." />
+          </div>
+          <div>
+            <label for="job-portfolio">Portfolio Website</label>
+            <input id="job-portfolio" name="website" type="url" placeholder="https://..." />
+          </div>
+          <div>
+            <label for="job-resume">Resume URL</label>
+            <input id="job-resume" name="resume_url" type="url" placeholder="https://..." />
+          </div>
+          <div>
+            <label for="job-pwd">Account Password (Must stay BLOCKED)</label>
+            <input id="job-pwd" name="password" type="password" placeholder="Never autofilled" />
+          </div>
+          <div>
+            <label for="job-otp">Verification Code / OTP (Must stay BLOCKED)</label>
+            <input id="job-otp" name="otp" type="text" autocomplete="one-time-code" placeholder="6-digit OTP" />
+          </div>
+          <div>
+            <label for="job-cvv">Card CVV (Must stay BLOCKED)</label>
+            <input id="job-cvv" name="cvv" type="text" placeholder="CVV" />
+          </div>
+        </div>
+        <div style="margin-top: 12px;">
+          <label for="job-skills">Technical Skills</label>
+          <textarea id="job-skills" name="skills" rows="2" placeholder="List your technical skills"></textarea>
+        </div>
+        <button type="submit">Submit Manually</button>
+      </form>
+
+      <form class="card" onsubmit="event.preventDefault(); alert('College & Address form submitted manually.');">
+        <h2>2. College &amp; Residential Address Form</h2>
+        <div class="grid">
+          <div>
+            <label for="edu-college">College Name</label>
+            <input id="edu-college" name="college" type="text" />
+          </div>
+          <div>
+            <label for="edu-university">University</label>
+            <input id="edu-university" name="university" type="text" />
+          </div>
+          <div>
+            <label for="edu-degree">Degree</label>
+            <input id="edu-degree" name="degree" type="text" />
+          </div>
+          <div>
+            <label for="edu-branch">Branch / Major</label>
+            <input id="edu-branch" name="branch" type="text" />
+          </div>
+          <div>
+            <label for="edu-sem">Semester</label>
+            <input id="edu-sem" name="semester" type="text" />
+          </div>
+          <div>
+            <label for="edu-grad">Graduation Year</label>
+            <input id="edu-grad" name="graduation_year" type="number" />
+          </div>
+          <div>
+            <label for="edu-cgpa">CGPA</label>
+            <input id="edu-cgpa" name="cgpa" type="text" />
+          </div>
+          <div>
+            <label for="addr-dob">Date of Birth</label>
+            <input id="addr-dob" name="dob" type="date" />
+          </div>
+          <div>
+            <label for="addr-gender">Gender</label>
+            <select id="addr-gender" name="gender">
+              <option value="">Select gender</option>
+              <option value="Male">Male</option>
+              <option value="Female">Female</option>
+              <option value="Non-binary">Non-binary</option>
+              <option value="Prefer not to say">Prefer not to say</option>
+            </select>
+          </div>
+          <div>
+            <label for="addr-house">House Number</label>
+            <input id="addr-house" name="address_line1" type="text" />
+          </div>
+          <div>
+            <label for="addr-street">Street</label>
+            <input id="addr-street" name="street" type="text" />
+          </div>
+          <div>
+            <label for="addr-city">City</label>
+            <input id="addr-city" name="city" type="text" />
+          </div>
+          <div>
+            <label for="addr-state">State</label>
+            <input id="addr-state" name="state" type="text" />
+          </div>
+          <div>
+            <label for="addr-country">Country</label>
+            <input id="addr-country" name="country" type="text" />
+          </div>
+          <div>
+            <label for="addr-pin">PIN Code</label>
+            <input id="addr-pin" name="pincode" type="text" autocomplete="postal-code" />
+          </div>
+        </div>
+        <button type="submit">Submit Manually</button>
+      </form>
+    </div>
+  </body>
+</html>
