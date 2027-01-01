@@ -35,11 +35,17 @@ export function isRestrictedBrowserUrl(url: string | undefined): boolean {
   return (
     lower.startsWith('chrome://') ||
     lower.startsWith('chrome-extension://') ||
+    lower.startsWith('chrome-error://') ||
+    lower.startsWith('chrome-search://') ||
     lower.startsWith('edge://') ||
+    lower.startsWith('brave://') ||
+    lower.startsWith('opera://') ||
+    lower.startsWith('vivaldi://') ||
     lower.startsWith('about:') ||
     lower.startsWith('devtools://') ||
     lower.startsWith('view-source:') ||
     lower.startsWith('https://chrome.google.com/webstore') ||
-    lower.startsWith('https://chromewebstore.google.com')
+    lower.startsWith('https://chromewebstore.google.com') ||
+    lower.startsWith('https://microsoftedge.microsoft.com/addons')
   );
 }

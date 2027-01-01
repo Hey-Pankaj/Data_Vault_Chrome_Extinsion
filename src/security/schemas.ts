@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+// Prevent Zod v4 JIT from calling Function("") under Chrome Extension MV3 strict CSP
+z.config({ jitless: true });
+
 export const FieldInputTypeSchema = z.enum([
   'text',
   'email',

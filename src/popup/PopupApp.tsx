@@ -99,7 +99,11 @@ export function PopupApp() {
 
   const handleOpenDashboard = async (screen?: ScreenId) => {
     if (typeof chrome !== 'undefined' && typeof chrome.runtime?.sendMessage === 'function') {
-      await sendRuntimeMessage({ type: 'OPEN_DASHBOARD', screen });
+      const res = await sendRuntimeMessage({ type: 'OPEN_DASHBOARD', screen });
+      if (!res.ok && typeof chrome.tabs?.create === 'function') {
+        const base = chrome.runtime.getURL('dashboard.html');
+        await chrome.tabs.create({ url: screen ? `${base}#${screen}` : base });
+      }
       window.close();
       return;
     }
@@ -149,7 +153,10 @@ export function PopupApp() {
   };
 
   const handleClickSavedField = async (field: VaultField) => {
-    if (!field.value.trim()) return;
+    if (!field.value.trim()) {
+      showTempStatus(`"${field.label}" is empty — open Dashboard to save a value.`, 'error');
+      return;
+    }
     if (settings?.requireSensitiveConfirmation && field.isSensitive) {
       setPendingSensitiveSingleField(field);
       return;
@@ -621,11 +628,11 @@ export function PopupApp() {
                   >
                     <button
                       type="button"
-                      disabled={!hasValue || isInserting}
+                      disabled={isInserting}
                       onClick={() => void handleClickSavedField(field)}
                       className={cn(
                         'flex min-w-0 flex-1 items-center justify-between gap-2 text-left',
-                        hasValue ? 'cursor-pointer' : 'cursor-not-allowed',
+                        hasValue ? 'cursor-pointer' : 'cursor-pointer opacity-75',
                       )}
                     >
                       <div className="min-w-0">

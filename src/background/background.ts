@@ -108,14 +108,18 @@ async function openOrFocusDashboard(screen?: ScreenId, openPalette = false): Pro
   const hash = openPalette ? 'palette' : screen ?? '';
   const fullUrl = hash ? `${baseUrl}#${hash}` : baseUrl;
 
-  const tabs = await chrome.tabs.query({ url: `${baseUrl}*` });
-  if (tabs.length > 0 && tabs[0].id !== undefined) {
-    const existingTab = tabs[0];
-    await chrome.tabs.update(existingTab.id!, { active: true, url: fullUrl });
-    if (existingTab.windowId !== undefined) {
-      await chrome.windows.update(existingTab.windowId, { focused: true });
+  try {
+    const tabs = await chrome.tabs.query({ url: `${baseUrl}*` });
+    if (tabs.length > 0 && tabs[0].id !== undefined) {
+      const existingTab = tabs[0];
+      await chrome.tabs.update(existingTab.id!, { active: true, url: fullUrl });
+      if (existingTab.windowId !== undefined) {
+        await chrome.windows.update(existingTab.windowId, { focused: true });
+      }
+      return;
     }
-    return;
+  } catch {
+    // Fall back to opening a fresh dashboard tab
   }
 
   await chrome.tabs.create({ url: fullUrl });
@@ -124,6 +128,7 @@ async function openOrFocusDashboard(screen?: ScreenId, openPalette = false): Pro
 async function ensureContentScriptInjected(
   tab: chrome.tabs.Tab,
   includeAllFrames = false,
+  pingFrameId = 0,
 ): Promise<string | null> {
   if (tab.id === undefined) return 'No active browser tab found.';
   if (isRestrictedBrowserUrl(tab.url)) {
@@ -134,16 +139,20 @@ async function ensureContentScriptInjected(
     const pingRes = (await chrome.tabs.sendMessage(
       tab.id,
       { type: 'CONTENT_PING' } satisfies ContentMessage,
-      { frameId: 0 },
+      { frameId: pingFrameId },
     )) as MessageResponse | undefined;
-    if (pingRes?.ok && !includeAllFrames) return null;
+    if (pingRes?.ok) return null;
   } catch {
-    // Not injected yet in top frame
+    // Not injected yet in target frame
   }
 
   try {
+    const target: chrome.scripting.InjectionTarget =
+      pingFrameId > 0
+        ? { tabId: tab.id, frameIds: [pingFrameId] }
+        : { tabId: tab.id, allFrames: includeAllFrames };
     await chrome.scripting.executeScript({
-      target: { tabId: tab.id, allFrames: includeAllFrames },
+      target,
       files: ['content.js'],
     });
     return null;
@@ -664,13 +673,14 @@ chrome.runtime.onMessage.addListener(
               return;
             }
 
-            const injectionError = await ensureContentScriptInjected(targetTab, true);
+            const focusedFrame = await findFocusedFrameId(targetTab.id);
+            const frameId = focusedFrame ?? 0;
+            const injectionError = await ensureContentScriptInjected(targetTab, true, frameId);
             if (injectionError) {
               sendResponse({ ok: false, error: injectionError });
               return;
             }
 
-            const frameId = (await findFocusedFrameId(targetTab.id)) ?? 0;
             const insertRes = (await chrome.tabs.sendMessage(
               targetTab.id,
               {

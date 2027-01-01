@@ -115,6 +115,17 @@ function migrateLegacyV1ToStore(raw: VaultData | MultiProfileVaultStore): MultiP
   return base;
 }
 
+let localFallbackChain: Promise<unknown> = Promise.resolve();
+
+async function withStorageLock<T>(fn: () => Promise<T>): Promise<T> {
+  if (typeof navigator !== 'undefined' && typeof navigator.locks?.request === 'function') {
+    return navigator.locks.request('vaultx_storage_lock', fn);
+  }
+  const run = localFallbackChain.then(fn, fn);
+  localFallbackChain = run.catch(() => {});
+  return run;
+}
+
 async function getOrCreateLocalSensitiveKey(): Promise<CryptoKey> {
   let jwk = await storageLocalGet<JsonWebKey>(STORAGE_KEYS.LOCAL_SENSITIVE_KEY);
   if (!jwk) {
@@ -160,7 +171,7 @@ export async function getVaultLockState(): Promise<VaultLockState> {
   };
 }
 
-export async function ensureVaultInitialized(): Promise<void> {
+async function _ensureVaultInitialized(): Promise<void> {
   const [storeV2, legacyV1, encrypted, pinRecord, settings] = await Promise.all([
     storageLocalGet<MultiProfileVaultStore>(STORAGE_KEYS.VAULT_STORE_V2),
     storageLocalGet<VaultData>(STORAGE_KEYS.VAULT_DATA),
@@ -191,8 +202,12 @@ export async function ensureVaultInitialized(): Promise<void> {
   }
 }
 
-export async function loadVaultStore(): Promise<MultiProfileVaultStore> {
-  await ensureVaultInitialized();
+export async function ensureVaultInitialized(): Promise<void> {
+  return withStorageLock(() => _ensureVaultInitialized());
+}
+
+async function _loadVaultStore(): Promise<MultiProfileVaultStore> {
+  await _ensureVaultInitialized();
   const pinRecord = await getPinRecord();
 
   if (pinRecord?.enabled) {
@@ -215,7 +230,7 @@ export async function loadVaultStore(): Promise<MultiProfileVaultStore> {
     const decryptedStore = store
       ? await decryptSensitiveFieldsInStore(migrateLegacyV1ToStore(store), localKey)
       : createDefaultMultiProfileStore();
-    await saveVaultStore(decryptedStore);
+    await _saveVaultStore(decryptedStore);
     return decryptedStore;
   }
 
@@ -228,11 +243,15 @@ export async function loadVaultStore(): Promise<MultiProfileVaultStore> {
 
   const legacy = await storageLocalGet<VaultData>(STORAGE_KEYS.VAULT_DATA);
   const migrated = legacy ? migrateLegacyV1ToStore(legacy) : createDefaultMultiProfileStore();
-  await saveVaultStore(migrated);
+  await _saveVaultStore(migrated);
   return migrated;
 }
 
-export async function saveVaultStore(store: MultiProfileVaultStore): Promise<void> {
+export async function loadVaultStore(): Promise<MultiProfileVaultStore> {
+  return withStorageLock(() => _loadVaultStore());
+}
+
+async function _saveVaultStore(store: MultiProfileVaultStore): Promise<void> {
   const normalized = migrateLegacyV1ToStore(store);
   const pinRecord = await getPinRecord();
 
@@ -259,6 +278,10 @@ export async function saveVaultStore(store: MultiProfileVaultStore): Promise<voi
   const encryptedStore = await encryptSensitiveFieldsInStore(normalized, localKey);
   await storageLocalSet({ [STORAGE_KEYS.VAULT_STORE_V2]: encryptedStore });
   await storageLocalRemove([STORAGE_KEYS.VAULT_ENCRYPTED, STORAGE_KEYS.VAULT_DATA]);
+}
+
+export async function saveVaultStore(store: MultiProfileVaultStore): Promise<void> {
+  return withStorageLock(() => _saveVaultStore(store));
 }
 
 // Compatibility adapter returning active profile as VaultData
